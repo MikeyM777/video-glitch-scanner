@@ -1,0 +1,6 @@
+uploads/
+clips/
+jobs.json
+settings.json
+*.tmp
+__pycache__/

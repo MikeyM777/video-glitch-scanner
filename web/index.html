@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>בדיקת סרטונים</title>
+<style>
+  :root { --bg:#111417; --panel:#191d21; --panel2:#15191c; --line:#272c32; --text:#e6e8ea; --dim:#8a929b;
+          --ok:#3fb27f; --warn:#e0a43a; --bad:#e05a4f; --acc:#5b8def; }
+  * { box-sizing:border-box; scrollbar-width:none; }
+  *::-webkit-scrollbar { display:none; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.5 "Segoe UI", Arial, sans-serif; }
+  main { max-width:1000px; margin:0 auto; padding:28px 24px 60px; }
+  h1 { font-size:20px; margin:0 0 4px; font-weight:600; }
+  .lead { color:var(--dim); margin:0 0 20px; }
+  .drop { border:2px dashed #353c44; border-radius:12px; padding:44px 20px; text-align:center; cursor:pointer;
+          background:var(--panel2); transition:border-color .15s, background .15s; }
+  .drop.over { border-color:var(--acc); background:#16202e; }
+  .drop svg { width:40px; height:40px; stroke:var(--dim); margin-bottom:8px; }
+  .drop strong { display:block; font-size:16px; font-weight:600; }
+  .drop span { color:var(--dim); font-size:13px; }
+  .actions { display:flex; gap:10px; align-items:center; margin:18px 0 8px; }
+  button { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:7px;
+           padding:6px 12px; font:inherit; font-size:13px; cursor:pointer; }
+  button:hover:not(:disabled) { border-color:#3b434b; }
+  button:disabled { opacity:.45; cursor:default; }
+  button.go { background:#2f6a4c; border-color:#3c8560; font-size:16px; font-weight:600; padding:10px 28px; }
+  button.go:hover:not(:disabled) { background:#357857; }
+  .summary { color:var(--dim); margin-inline-start:auto; font-size:13px; }
+  .file { background:var(--panel); border:1px solid var(--line); border-radius:10px; margin-top:12px; overflow:hidden; }
+  .ftop { display:flex; align-items:center; gap:12px; padding:12px 16px; }
+  .fname { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:460px; direction:ltr; unicode-bidi:plaintext; }
+  .fmeta { color:var(--dim); font-size:12px; }
+  .badge { font-size:12px; padding:2px 10px; border-radius:20px; background:#20252a; color:var(--dim); white-space:nowrap; }
+  .badge.ok { background:#1d3a2c; color:#8fdcb4; } .badge.bad { background:#3a2522; color:#f0b3ab; }
+  .badge.run { background:#1d2a40; color:#a9c4f5; }
+  .fbtns { margin-inline-start:auto; display:flex; gap:6px; }
+  .bar { height:3px; background:#20252a; }
+  .bar div { height:100%; background:var(--acc); width:0; transition:width .4s; }
+  table { width:100%; border-collapse:collapse; }
+  td, th { padding:7px 16px; border-top:1px solid var(--line); font-size:13px; text-align:start; vertical-align:top; }
+  th { color:var(--dim); font-weight:500; background:var(--panel2); }
+  td.t { font-family:Consolas, monospace; direction:ltr; text-align:right; white-space:nowrap; }
+  td.t a { color:#a9c4f5; text-decoration:none; cursor:pointer; } td.t a:hover { text-decoration:underline; }
+  .type { color:#f0b3ab; white-space:nowrap; }
+  .detail { color:var(--dim); }
+  td.b { white-space:nowrap; text-align:left; }
+  .clean { padding:10px 16px; border-top:1px solid var(--line); color:#8fdcb4; font-size:13px; }
+  .err { padding:10px 16px; border-top:1px solid var(--line); color:#f0b3ab; font-size:13px; }
+  .modal { position:fixed; inset:0; background:rgba(0,0,0,.78); display:none; align-items:center; justify-content:center; padding:24px; z-index:10; }
+  .modal.show { display:flex; }
+  .box { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:16px; width:min(960px,100%); }
+  .box-top { display:flex; align-items:center; gap:10px; margin-bottom:10px; }
+  .box video { width:100%; background:#000; border-radius:6px; max-height:70vh; }
+  .note { color:var(--dim); font-size:12px; margin-top:8px; }
+  .toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:#3a2522; color:#f0b3ab;
+           padding:10px 16px; border-radius:8px; display:none; z-index:20; }
+</style>
+</head>
+<body>
+<main>
+  <h1>בדיקת סרטונים ממצלמה</h1>
+  <p class="lead">גרור לכאן סרטונים, ולחץ ״התחל בדיקה״. התוכנה תמצא כל תקיעה, נפילה, לאג ותמונה שבורה, ותגיד באיזו שנייה בדיוק.</p>
+
+  <div class="drop" id="drop">
+    <svg viewBox="0 0 24 24" fill="none" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
+    <strong>גרור סרטונים לכאן</strong>
+    <span>או לחץ כדי לבחור · MP4, MKV, AVI, MOV, TS ועוד</span>
+    <input type="file" id="pick" multiple accept="video/*,.mkv,.ts,.h264,.h265" hidden>
+  </div>
+
+  <div class="actions">
+    <button class="go" id="start" disabled>התחל בדיקה</button>
+    <button id="csv" disabled>ייצוא לאקסל</button>
+    <button id="clear" disabled>נקה הכל</button>
+    <span class="summary" id="summary"></span>
+  </div>
+
+  <div id="files"></div>
+</main>
+
+<div class="modal" id="modal">
+  <div class="box">
+    <div class="box-top">
+      <strong id="mTitle"></strong>
+      <button id="mOpen" style="margin-inline-start:auto">פתח בנגן מהשנייה הזאת</button>
+      <button id="mClose">סגור</button>
+    </div>
+    <video id="mVideo" controls></video>
+    <div class="note" id="mNote"></div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const ft = s => { s = Math.max(0, s); const h = Math.floor(s/3600), m = Math.floor(s%3600/60), x = (s%60).toFixed(1).padStart(4,"0");
+                  return (h ? h + ":" : "") + String(m).padStart(2,"0") + ":" + x; };
+const size = b => b > 1e9 ? (b/1e9).toFixed(2) + " GB" : (b/1e6).toFixed(0) + " MB";
+let jobs = [], types = {}, uploads = [];   // uploads: {name, pct}
+
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.style.display = "block"; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", 5000); }
+
+// ---------------------------------------------------------------- upload (drag & drop / pick)
+const drop = $("#drop");
+drop.onclick = () => $("#pick").click();
+$("#pick").onchange = e => { addFiles(e.target.files); e.target.value = ""; };
+["dragenter","dragover"].forEach(ev => document.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
+["dragleave","drop"].forEach(ev => document.addEventListener(ev, e => { e.preventDefault(); if (ev === "drop" || e.target === drop) drop.classList.remove("over"); }));
+document.addEventListener("drop", e => addFiles(e.dataTransfer.files));
+
+let chain = Promise.resolve();
+function addFiles(list) {
+  for (const f of list) {
+    const u = { name: f.name, pct: 0 };
+    uploads.push(u); render();
+    chain = chain.then(() => upload(f, u));   // one at a time: steady and simple
+  }
+}
+function upload(file, u) {
+  return new Promise(resolve => {
+    const x = new XMLHttpRequest();
+    x.open("POST", "/api/upload?name=" + encodeURIComponent(file.name));
+    x.upload.onprogress = e => { if (e.lengthComputable) { u.pct = e.loaded / e.total * 100; render(); } };
+    x.onload = () => {
+      uploads.splice(uploads.indexOf(u), 1);
+      if (x.status !== 200) { try { toast(JSON.parse(x.responseText).error); } catch { toast("ההעלאה נכשלה: " + file.name); } }
+      refresh().then(resolve);
+    };
+    x.onerror = () => { uploads.splice(uploads.indexOf(u), 1); toast("ההעלאה נכשלה: " + file.name); render(); resolve(); };
+    x.send(file);
+  });
+}
+
+// ---------------------------------------------------------------- list
+function badge(j) {
+  if (j.status === "ready") return `<span class="badge">מוכן לבדיקה</span>`;
+  if (j.status === "queued") return `<span class="badge run">ממתין בתור</span>`;
+  if (j.status === "running") return `<span class="badge run">בודק... ${Math.round(j.progress)}%</span>`;
+  if (j.status === "failed") return `<span class="badge bad">הבדיקה נכשלה</span>`;
+  const n = j.issues.length;
+  return n ? `<span class="badge bad">${n} תקלות</span>` : `<span class="badge ok">תקין, בלי תקלות</span>`;
+}
+function render() {
+  const up = uploads.map(u => `<div class="file"><div class="ftop"><span class="fname">${esc(u.name)}</span>
+      <span class="badge run">מעלה... ${Math.round(u.pct)}%</span></div><div class="bar"><div style="width:${u.pct}%"></div></div></div>`).join("");
+  const list = jobs.slice().reverse().map(j => {
+    const i = j.info || {};
+    const meta = [i.duration ? ft(i.duration) : "", i.width ? `${i.width}x${i.height}` : "", i.codec ? i.codec.toUpperCase() : "",
+                  i.measured_fps ? i.measured_fps + " fps" : "", i.size ? size(i.size) : ""].filter(Boolean).join(" · ");
+    let body = "";
+    if (j.status === "done" && j.issues.length) {
+      body = `<table><tr><th>שנייה</th><th>סוג</th><th>משך</th><th>פרטים</th><th></th></tr>` + j.issues.map(x => `<tr>
+        <td class="t"><a data-play="${j.id}" data-t="${x.start}">${ft(x.start)}</a></td>
+        <td class="type">${types[x.type] || x.type}</td>
+        <td style="white-space:nowrap">${x.end > x.start ? (x.end - x.start).toFixed(1) + " ש׳" : "רגעי"}</td>
+        <td class="detail">${esc(x.detail)}</td>
+        <td class="b"><button data-play="${j.id}" data-t="${x.start}">צפה</button> <button data-open="${j.id}" data-t="${x.start}">פתח קובץ</button></td></tr>`).join("") + `</table>`;
+    } else if (j.status === "done") {
+      body = `<div class="clean">הסרטון נבדק מההתחלה עד הסוף: אין תקיעות, נפילות או לאגים.</div>`;
+    } else if (j.status === "failed") {
+      body = `<div class="err">${esc(j.error || "שגיאה לא ידועה")}</div>`;
+    }
+    const bar = j.status === "running" ? `<div class="bar"><div style="width:${j.progress}%"></div></div>` : "";
+    return `<div class="file"><div class="ftop">
+        <div style="min-width:0"><div class="fname" title="${esc(j.name)}">${esc(j.name)}</div><div class="fmeta">${meta}</div></div>
+        ${badge(j)}
+        <div class="fbtns"><button data-open="${j.id}" data-t="0">פתח קובץ</button><button data-reveal="${j.id}">הצג בתיקייה</button>
+          ${j.status !== "running" ? `<button data-remove="${j.id}">הסר</button>` : ""}</div>
+      </div>${bar}${body}</div>`;
+  }).join("");
+  $("#files").innerHTML = up + list;
+  const ready = jobs.filter(j => j.status === "ready" || j.status === "failed").length;
+  const busy = jobs.some(j => j.status === "running" || j.status === "queued");
+  $("#start").disabled = !ready || uploads.length > 0;
+  $("#start").textContent = busy ? "בודק..." : ready ? `התחל בדיקה (${ready})` : "התחל בדיקה";
+  const done = jobs.filter(j => j.status === "done");
+  $("#csv").disabled = !done.length;
+  $("#clear").disabled = !jobs.length || busy;
+  const tot = done.reduce((a, j) => a + j.issues.length, 0);
+  $("#summary").textContent = jobs.length ? `${jobs.length} קבצים · ${done.length} נבדקו · ${tot} תקלות` : "";
+}
+async function refresh() {
+  try { const r = await (await fetch("/api/jobs")).json(); jobs = r.jobs; types = r.types; render(); }
+  catch { toast("אין חיבור לתוכנה. האם החלון השחור של START.bat עדיין פתוח?"); }
+}
+
+// ---------------------------------------------------------------- buttons
+$("#start").onclick = async () => { await fetch("/api/start", {method:"POST"}); refresh(); };
+$("#csv").onclick = () => location.href = "/api/export.csv";
+$("#clear").onclick = async () => { if (confirm("להסיר את כל הקבצים מהרשימה?")) { await fetch("/api/clear", {method:"POST"}); refresh(); } };
+let cur = null;
+$("#files").addEventListener("click", async e => {
+  const b = e.target.closest("[data-play],[data-open],[data-reveal],[data-remove]"); if (!b) return;
+  const d = b.dataset;
+  if (d.open) { const r = await (await fetch(`/api/open?id=${d.open}&t=${d.t}`, {method:"POST"})).json();
+                if (r.player === "default" && +d.t > 0) toast(`נפתח בנגן ברירת המחדל. קפוץ ידנית ל-${ft(+d.t)}. (עם VLC מותקן זה קופץ לבד)`); }
+  if (d.reveal) fetch(`/api/reveal?id=${d.reveal}`, {method:"POST"});
+  if (d.remove) { await fetch(`/api/remove?id=${d.remove}`, {method:"POST"}); refresh(); }
+  if (d.play) {
+    const j = jobs.find(x => x.id === d.play), t = +d.t;
+    cur = { id: d.play, t };
+    $("#mTitle").textContent = `${j.name} · ${ft(t)}`;
+    $("#mNote").textContent = "מכין קטע...";
+    $("#mVideo").removeAttribute("src");
+    $("#modal").classList.add("show");
+    const r = await (await fetch(`/api/clip?id=${d.play}&t=${t}`)).json();
+    if (r.error) { $("#mNote").textContent = "שגיאה: " + r.error; return; }
+    $("#mVideo").src = r.url; $("#mVideo").play().catch(() => {});
+    $("#mNote").textContent = `הקטע מתחיל 3 שניות לפני התקלה (${ft(r.start)}), באורך 12 שניות.`;
+  }
+});
+$("#mClose").onclick = () => { $("#modal").classList.remove("show"); $("#mVideo").pause(); };
+$("#mOpen").onclick = () => cur && fetch(`/api/open?id=${cur.id}&t=${cur.t}`, {method:"POST"});
+
+refresh(); setInterval(refresh, 1000);
+</script>
+</body>
+</html>
