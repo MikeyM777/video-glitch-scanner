@@ -33,6 +33,7 @@
   .fmeta { color:var(--dim); font-size:12px; }
   .badge { font-size:12px; padding:2px 10px; border-radius:20px; background:#20252a; color:var(--dim); white-space:nowrap; }
   .badge.ok { background:#1d3a2c; color:#8fdcb4; } .badge.bad { background:#3a2522; color:#f0b3ab; }
+  .badge.wait { background:#3a3120; color:#ecc98a; }
   .badge.run { background:#1d2a40; color:#a9c4f5; }
   .fbtns { margin-inline-start:auto; display:flex; gap:6px; }
   .bar { height:3px; background:#20252a; }
@@ -65,8 +66,8 @@
   <div class="drop" id="drop">
     <svg viewBox="0 0 24 24" fill="none" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg>
     <strong>גרור סרטונים לכאן</strong>
-    <span>או לחץ כדי לבחור · MP4, MKV, AVI, MOV, TS ועוד</span>
-    <input type="file" id="pick" multiple accept="video/*,.mkv,.ts,.h264,.h265" hidden>
+    <span>אפשר גם תיקייה שלמה, או ללחוץ כדי לבחור קבצים · MP4, MKV, AVI, MOV, TS ועוד</span>
+    <input type="file" id="pick" multiple accept="video/*,.mkv,.ts,.mts,.m2ts,.flv,.vob,.mxf,.dav,.mjpg,.mjpeg,.h264,.264,.h265,.265,.hevc" hidden>
   </div>
 
   <div class="actions">
@@ -76,6 +77,7 @@
     <span class="summary" id="summary"></span>
   </div>
 
+  <div id="ups"></div>
   <div id="files"></div>
 </main>
 
@@ -83,7 +85,7 @@
   <div class="box">
     <div class="box-top">
       <strong id="mTitle"></strong>
-      <button id="mOpen" style="margin-inline-start:auto">פתח בנגן מהשנייה הזאת</button>
+      <button id="mOpen" style="margin-inline-start:auto">פתח את הקובץ המלא</button>
       <button id="mClose">סגור</button>
     </div>
     <video id="mVideo" controls></video>
@@ -95,126 +97,180 @@
 <script>
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-const ft = s => { s = Math.max(0, s); const h = Math.floor(s/3600), m = Math.floor(s%3600/60), x = (s%60).toFixed(1).padStart(4,"0");
+const ft = s => { const d = Math.round(Math.max(0, s) * 10), h = Math.floor(d/36000), m = Math.floor(d%36000/600), x = (d%600/10).toFixed(1).padStart(4,"0");
                   return (h ? h + ":" : "") + String(m).padStart(2,"0") + ":" + x; };
-const size = b => b > 1e9 ? (b/1e9).toFixed(2) + " GB" : (b/1e6).toFixed(0) + " MB";
+const size = b => b >= 1e9 ? (b/1e9).toFixed(2) + " GB" : b >= 1e6 ? (b/1e6).toFixed(0) + " MB" : Math.ceil(b/1e3) + " KB";
+const count = n => n === 1 ? "תקלה אחת" : n + " תקלות";
+const MAX_ROWS = 300;
 let jobs = [], types = {}, uploads = [];   // uploads: {name, pct}
 
-function toast(msg) { const t = $("#toast"); t.textContent = msg; t.style.display = "block"; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", 5000); }
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.style.display = "block"; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", 7000); }
+const OFFLINE = "אין חיבור לתוכנה. האם החלון השחור של START.bat עדיין פתוח?";
+// every request goes through here: an error always reaches the screen, and never stops the page
+async function api(url, method = "GET") {
+  let r;
+  try { r = await fetch(url, { method }); } catch { return { error: OFFLINE }; }
+  try { return await r.json(); } catch { return { error: "שגיאה בתוכנה (" + r.status + ")" }; }
+}
+async function act(url) { const r = await api(url, "POST"); if (r.error) toast(r.error); await refresh(); return r; }
 
 // ---------------------------------------------------------------- upload (drag & drop / pick)
 const drop = $("#drop");
 drop.onclick = () => $("#pick").click();
-$("#pick").onchange = e => { addFiles(e.target.files); e.target.value = ""; };
+$("#pick").onclick = e => e.stopPropagation();
+$("#pick").onchange = e => { addFiles([...e.target.files]); e.target.value = ""; };
 ["dragenter","dragover"].forEach(ev => document.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
-["dragleave","drop"].forEach(ev => document.addEventListener(ev, e => { e.preventDefault(); if (ev === "drop" || e.target === drop) drop.classList.remove("over"); }));
-document.addEventListener("drop", e => addFiles(e.dataTransfer.files));
+document.addEventListener("dragleave", e => { if (!e.relatedTarget) drop.classList.remove("over"); });
+document.addEventListener("drop", async e => {
+  e.preventDefault(); drop.classList.remove("over");
+  const plain = [...e.dataTransfer.files];
+  const entries = [...e.dataTransfer.items].map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+  if (!entries.some(x => x.isDirectory)) return addFiles(plain);
+  const found = [];
+  try { for (const x of entries) await walk(x, found); } catch { toast("לא הצלחתי לקרוא את התיקייה"); }
+  const videos = [];
+  for (const f of found) if (!(await api(`/api/can_upload?name=${encodeURIComponent(f.name)}&size=1`)).error) videos.push(f);
+  videos.length ? addFiles(videos) : toast("לא נמצאו קבצי וידאו בתיקייה");
+});
+async function walk(entry, out) {          // a folder may hold pictures and logs too: only its videos are taken
+  if (entry.isFile) return void out.push(await new Promise((ok, no) => entry.file(ok, no)));
+  const rd = entry.createReader();
+  for (;;) {
+    const part = await new Promise((ok, no) => rd.readEntries(ok, no));
+    if (!part.length) return;
+    for (const x of part) await walk(x, out);
+  }
+}
 
 let chain = Promise.resolve();
 function addFiles(list) {
   for (const f of list) {
     const u = { name: f.name, pct: 0 };
-    uploads.push(u); render();
-    chain = chain.then(() => upload(f, u));   // one at a time: steady and simple
+    uploads.push(u);
+    chain = chain.then(() => upload(f, u)).then(refresh);   // one at a time: steady and simple
   }
+  render();
 }
-function upload(file, u) {
-  return new Promise(resolve => {
+async function upload(file, u) {
+  const q = "name=" + encodeURIComponent(file.name);
+  const bad = (await api(`/api/can_upload?${q}&size=${file.size}`)).error;     // ask before sending gigabytes
+  if (!bad) await new Promise(resolve => {
     const x = new XMLHttpRequest();
-    x.open("POST", "/api/upload?name=" + encodeURIComponent(file.name));
+    x.open("POST", "/api/upload?" + q);
     x.upload.onprogress = e => { if (e.lengthComputable) { u.pct = e.loaded / e.total * 100; render(); } };
-    x.onload = () => {
-      uploads.splice(uploads.indexOf(u), 1);
-      if (x.status !== 200) { try { toast(JSON.parse(x.responseText).error); } catch { toast("ההעלאה נכשלה: " + file.name); } }
-      refresh().then(resolve);
-    };
-    x.onerror = () => { uploads.splice(uploads.indexOf(u), 1); toast("ההעלאה נכשלה: " + file.name); render(); resolve(); };
+    x.onload = () => { if (x.status !== 200) { let m; try { m = JSON.parse(x.responseText).error; } catch {} toast("ההעלאה נכשלה: " + (m || file.name)); } resolve(); };
+    x.onerror = () => { toast("ההעלאה נכשלה: " + file.name); resolve(); };
     x.send(file);
   });
+  else toast(bad);
+  uploads.splice(uploads.indexOf(u), 1);
 }
+window.addEventListener("beforeunload", e => { if (uploads.length) e.preventDefault(); });
 
 // ---------------------------------------------------------------- list
+const unreadable = j => j.status === "done" && j.issues.length === 1 && j.issues[0].type === "error" && !(j.info || {}).frames;
 function badge(j) {
-  if (j.status === "ready") return `<span class="badge">מוכן לבדיקה</span>`;
+  if (j.status === "ready") return `<span class="badge wait">עוד לא נבדק</span>`;
   if (j.status === "queued") return `<span class="badge run">ממתין בתור</span>`;
-  if (j.status === "running") return `<span class="badge run">בודק... ${Math.round(j.progress)}%</span>`;
+  if (j.status === "running") {
+    const pct = j.progress == null ? ft(j.sec || 0) : Math.round(j.progress) + "%";
+    return `<span class="badge run">${j.stage === "locate" ? "נמצאה תמונה שבורה, מאתר את השנייה המדויקת" : "בודק"}... ${pct}</span>`;
+  }
   if (j.status === "failed") return `<span class="badge bad">הבדיקה נכשלה</span>`;
-  const n = j.issues.length;
-  return n ? `<span class="badge bad">${n} תקלות</span>` : `<span class="badge ok">תקין, בלי תקלות</span>`;
+  if (unreadable(j)) return `<span class="badge bad">לא ניתן לבדוק</span>`;
+  return j.issues.length ? `<span class="badge bad">${count(j.issues.length)}</span>` : `<span class="badge ok">תקין, בלי תקלות</span>`;
 }
+function fileHtml(j) {
+  const i = j.info || {};
+  const meta = [i.duration || i.video_len ? ft(i.duration || i.video_len) : "", i.width ? `${i.width}x${i.height}` : "", i.codec ? i.codec.toUpperCase() : "",
+                i.measured_fps ? i.measured_fps + " fps" : "", i.size ? size(i.size) : ""].filter(Boolean).join(" · ");
+  let body = "";
+  if (unreadable(j)) body = `<div class="err">${esc(j.issues[0].detail)}</div>`;
+  else if (j.status === "done" && j.issues.length) {
+    body = `<table><tr><th>זמן בסרטון</th><th>סוג</th><th>משך</th><th>פרטים</th><th></th></tr>` + j.issues.slice(0, MAX_ROWS).map((x, n) => `<tr>
+      <td class="t"><a data-play="${j.id}" data-n="${n}">${ft(x.start)}</a></td>
+      <td class="type">${esc(types[x.type] || x.type)}</td>
+      <td style="white-space:nowrap">${x.end - x.start >= 0.05 ? (x.end - x.start).toFixed(1) + " ש׳" : "רגעי"}</td>
+      <td class="detail">${esc(x.detail)}</td>
+      <td class="b"><button data-play="${j.id}" data-n="${n}">צפה</button> <button data-open="${j.id}" data-t="${x.start}">פתח קובץ</button></td></tr>`).join("") + `</table>`;
+    if (j.issues.length > MAX_ROWS) body += `<div class="err">מוצגות ${MAX_ROWS} התקלות הראשונות מתוך ${j.issues.length}. הרשימה המלאה נמצאת ב״ייצוא לאקסל״.</div>`;
+  } else if (j.status === "done") body = `<div class="clean">הסרטון נבדק מההתחלה עד הסוף, ולא נמצאו תקלות.</div>`;
+  else if (j.status === "failed") body = `<div class="err">${esc(j.error || "שגיאה לא ידועה")}. לחץ ״התחל בדיקה״ כדי לנסות שוב.</div>`;
+  const bar = j.status === "running" && j.progress != null ? `<div class="bar"><div style="width:${j.progress}%"></div></div>` : "";
+  return [`<div style="min-width:0"><div class="fname" title="${esc(j.name)}">${esc(j.name)}</div><div class="fmeta">${meta}</div></div>${badge(j)}`,
+          `<button data-open="${j.id}" data-t="0">פתח קובץ</button><button data-reveal="${j.id}">הצג בתיקייה</button>
+           <button data-remove="${j.id}">${j.status === "running" ? "עצור והסר" : "הסר"}</button>`, bar, body];
+}
+// touch only what changed: replacing a button while the mouse is on it loses the click
+function put(el, html) { if (el._html !== html) { el._html = html; el.innerHTML = html; } }
+const cards = new Map();
 function render() {
-  const up = uploads.map(u => `<div class="file"><div class="ftop"><span class="fname">${esc(u.name)}</span>
-      <span class="badge run">מעלה... ${Math.round(u.pct)}%</span></div><div class="bar"><div style="width:${u.pct}%"></div></div></div>`).join("");
-  const list = jobs.slice().reverse().map(j => {
-    const i = j.info || {};
-    const meta = [i.duration ? ft(i.duration) : "", i.width ? `${i.width}x${i.height}` : "", i.codec ? i.codec.toUpperCase() : "",
-                  i.measured_fps ? i.measured_fps + " fps" : "", i.size ? size(i.size) : ""].filter(Boolean).join(" · ");
-    let body = "";
-    if (j.status === "done" && j.issues.length) {
-      body = `<table><tr><th>שנייה</th><th>סוג</th><th>משך</th><th>פרטים</th><th></th></tr>` + j.issues.map(x => `<tr>
-        <td class="t"><a data-play="${j.id}" data-t="${x.start}">${ft(x.start)}</a></td>
-        <td class="type">${types[x.type] || x.type}</td>
-        <td style="white-space:nowrap">${x.end > x.start ? (x.end - x.start).toFixed(1) + " ש׳" : "רגעי"}</td>
-        <td class="detail">${esc(x.detail)}</td>
-        <td class="b"><button data-play="${j.id}" data-t="${x.start}">צפה</button> <button data-open="${j.id}" data-t="${x.start}">פתח קובץ</button></td></tr>`).join("") + `</table>`;
-    } else if (j.status === "done") {
-      body = `<div class="clean">הסרטון נבדק מההתחלה עד הסוף: אין תקיעות, נפילות או לאגים.</div>`;
-    } else if (j.status === "failed") {
-      body = `<div class="err">${esc(j.error || "שגיאה לא ידועה")}</div>`;
+  put($("#ups"), uploads.map(u => `<div class="file"><div class="ftop"><span class="fname">${esc(u.name)}</span>
+      <span class="badge run">מעלה... ${Math.round(u.pct)}%</span></div><div class="bar"><div style="width:${Math.round(u.pct)}%"></div></div></div>`).join(""));
+  for (const [id, c] of cards) if (!jobs.some(j => j.id === id)) { c.remove(); cards.delete(id); }
+  for (const j of jobs) {
+    let c = cards.get(j.id);
+    if (!c) {
+      c = document.createElement("div"); c.className = "file";
+      c.innerHTML = `<div class="ftop"><div style="display:contents"></div><div class="fbtns"></div></div><div></div><div></div>`;
+      cards.set(j.id, c); $("#files").prepend(c);
     }
-    const bar = j.status === "running" ? `<div class="bar"><div style="width:${j.progress}%"></div></div>` : "";
-    return `<div class="file"><div class="ftop">
-        <div style="min-width:0"><div class="fname" title="${esc(j.name)}">${esc(j.name)}</div><div class="fmeta">${meta}</div></div>
-        ${badge(j)}
-        <div class="fbtns"><button data-open="${j.id}" data-t="0">פתח קובץ</button><button data-reveal="${j.id}">הצג בתיקייה</button>
-          ${j.status !== "running" ? `<button data-remove="${j.id}">הסר</button>` : ""}</div>
-      </div>${bar}${body}</div>`;
-  }).join("");
-  $("#files").innerHTML = up + list;
+    const [head, btns, bar, body] = fileHtml(j), top = c.children[0];
+    put(top.children[0], head); put(top.children[1], btns); put(c.children[1], bar); put(c.children[2], body);
+  }
   const ready = jobs.filter(j => j.status === "ready" || j.status === "failed").length;
   const busy = jobs.some(j => j.status === "running" || j.status === "queued");
   $("#start").disabled = !ready || uploads.length > 0;
-  $("#start").textContent = busy ? "בודק..." : ready ? `התחל בדיקה (${ready})` : "התחל בדיקה";
+  $("#start").textContent = uploads.length ? "ממתין לסיום ההעלאה..." : ready ? `התחל בדיקה (${ready})` : busy ? "בודק..." : "התחל בדיקה";
   const done = jobs.filter(j => j.status === "done");
   $("#csv").disabled = !done.length;
-  $("#clear").disabled = !jobs.length || busy;
-  const tot = done.reduce((a, j) => a + j.issues.length, 0);
-  $("#summary").textContent = jobs.length ? `${jobs.length} קבצים · ${done.length} נבדקו · ${tot} תקלות` : "";
+  $("#clear").disabled = !jobs.length;
+  const tot = done.reduce((a, j) => a + (unreadable(j) ? 0 : j.issues.length), 0), no = done.filter(unreadable).length;
+  $("#summary").textContent = jobs.length ? [jobs.length === 1 ? "קובץ אחד" : jobs.length + " קבצים", `נבדקו ${done.length - no}`, count(tot), no ? `לא ניתן לבדוק: ${no}` : ""].filter(Boolean).join(" · ") : "";
 }
 async function refresh() {
-  try { const r = await (await fetch("/api/jobs")).json(); jobs = r.jobs; types = r.types; render(); }
-  catch { toast("אין חיבור לתוכנה. האם החלון השחור של START.bat עדיין פתוח?"); }
+  const r = await api("/api/jobs");
+  if (r.jobs) { jobs = r.jobs; types = r.types; render(); } else toast(r.error);
 }
 
 // ---------------------------------------------------------------- buttons
-$("#start").onclick = async () => { await fetch("/api/start", {method:"POST"}); refresh(); };
+$("#start").onclick = () => act("/api/start");
 $("#csv").onclick = () => location.href = "/api/export.csv";
-$("#clear").onclick = async () => { if (confirm("להסיר את כל הקבצים מהרשימה?")) { await fetch("/api/clear", {method:"POST"}); refresh(); } };
+$("#clear").onclick = () => { if (confirm("להסיר את כל הקבצים והתוצאות מהרשימה? הסרטונים המקוריים שלך לא נמחקים.")) act("/api/clear"); };
+async function openFile(id, t) {
+  const r = await act(`/api/open?id=${id}&t=${t}`);
+  if (r.player === "default" && t > 0) toast(`הקובץ נפתח מההתחלה. עבור ידנית ל-${ft(t)}. (אם מתקינים VLC, הוא קופץ לשם לבד)`);
+}
 let cur = null;
 $("#files").addEventListener("click", async e => {
   const b = e.target.closest("[data-play],[data-open],[data-reveal],[data-remove]"); if (!b) return;
   const d = b.dataset;
-  if (d.open) { const r = await (await fetch(`/api/open?id=${d.open}&t=${d.t}`, {method:"POST"})).json();
-                if (r.player === "default" && +d.t > 0) toast(`נפתח בנגן ברירת המחדל. קפוץ ידנית ל-${ft(+d.t)}. (עם VLC מותקן זה קופץ לבד)`); }
-  if (d.reveal) fetch(`/api/reveal?id=${d.reveal}`, {method:"POST"});
-  if (d.remove) { await fetch(`/api/remove?id=${d.remove}`, {method:"POST"}); refresh(); }
+  if (d.open) openFile(d.open, +d.t);
+  if (d.reveal) act(`/api/reveal?id=${d.reveal}`);
+  if (d.remove) act(`/api/remove?id=${d.remove}`);
   if (d.play) {
-    const j = jobs.find(x => x.id === d.play), t = +d.t;
-    cur = { id: d.play, t };
-    $("#mTitle").textContent = `${j.name} · ${ft(t)}`;
+    const j = jobs.find(x => x.id === d.play), x = j && j.issues[+d.n]; if (!x) return;
+    const me = cur = { id: j.id, t: x.start };
+    const v = $("#mVideo"); v.pause(); v.removeAttribute("src"); v.load();
+    $("#mTitle").textContent = `${types[x.type] || ""} · ${ft(x.start)} · ${j.name}`;
     $("#mNote").textContent = "מכין קטע...";
-    $("#mVideo").removeAttribute("src");
     $("#modal").classList.add("show");
-    const r = await (await fetch(`/api/clip?id=${d.play}&t=${t}`)).json();
-    if (r.error) { $("#mNote").textContent = "שגיאה: " + r.error; return; }
-    $("#mVideo").src = r.url; $("#mVideo").play().catch(() => {});
-    $("#mNote").textContent = `הקטע מתחיל 3 שניות לפני התקלה (${ft(r.start)}), באורך 12 שניות.`;
+    const r = await api(`/api/clip?id=${j.id}&n=${d.n}`);
+    if (cur !== me) return;                    // closed, or another clip was opened meanwhile
+    if (r.error) { $("#mNote").textContent = r.error; return; }
+    v.src = r.url; v.play().catch(() => {});
+    const at = x.start - r.start;
+    $("#mNote").textContent = `התקלה מתחילה ${at < 0.1 ? "מיד בתחילת הקטע" : `אחרי ${at.toFixed(1)} שניות בקטע`}. הקטע בלי קול.` +
+      (x.end - r.start > r.length ? ` התקלה ארוכה (${(x.end - x.start).toFixed(0)} שניות), ורואים כאן רק את ההתחלה שלה.` : "");
   }
 });
-$("#mClose").onclick = () => { $("#modal").classList.remove("show"); $("#mVideo").pause(); };
-$("#mOpen").onclick = () => cur && fetch(`/api/open?id=${cur.id}&t=${cur.t}`, {method:"POST"});
+function closeModal() { cur = null; $("#modal").classList.remove("show"); const v = $("#mVideo"); v.pause(); v.removeAttribute("src"); v.load(); }
+$("#mClose").onclick = closeModal;
+$("#modal").onclick = e => { if (e.target === $("#modal")) closeModal(); };
+document.addEventListener("keydown", e => { if (e.key === "Escape" && cur) closeModal(); });
+$("#mOpen").onclick = () => cur && openFile(cur.id, cur.t);
 
-refresh(); setInterval(refresh, 1000);
+(async function loop() { await refresh(); setTimeout(loop, 1000); })();
 </script>
 </body>
 </html>
